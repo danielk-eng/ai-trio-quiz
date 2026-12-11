@@ -542,6 +542,7 @@ def _facts_from_memory(system: str) -> dict[str, str]:
             (r"Любимое у пользователя:\s*(.+?)\.?$", "likes"),
             (r"У пользователя есть\s+(.+?)\.?$", "has"),
             (r"Питомца пользователя зовут\s+(\S+)", "pet"),
+            (r"Любимая тема собеседника:\s*(.+?)\.?$", "topic"),
         ]:
             m = re.search(pat, line.strip())
             if m and key not in facts:
@@ -654,6 +655,9 @@ def _memory_callbacks(mem_facts: dict[str, str],
             f"Кстати, ты всё ещё увлекаешься {mem_facts['likes']}?")
     if mem_facts.get("plans"):
         cbs.append(f"Кстати, у тебя же {mem_facts['plans']} — как идёт?")
+    if mem_facts.get("topic"):
+        cbs.append(
+            f"Кстати, что нового в теме «{mem_facts['topic']}»?")
     h = zlib.crc32((salt + "|cb").encode("utf-8"))
     return [cbs[h % len(cbs)]] if cbs else []
 
@@ -989,6 +993,8 @@ def _offline_persona_reply(
                 known.append(f"твой питомец — {facts['pet']}")
             if facts.get("plans"):
                 known.append(f"у тебя {facts['plans']}")
+            if facts.get("topic"):
+                known.append(f"тебе интересна тема {facts['topic']}")
             if known:
                 listing = ", ".join(known)
                 templates = [
