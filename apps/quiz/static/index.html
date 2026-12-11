@@ -147,6 +147,18 @@
           <h3>Память редакции</h3>
           <div class="journal" id="memory-log"></div>
         </div>
+        <div class="panel">
+          <h3>Состояние редакции</h3>
+          <p class="hint">Выгрузка и восстановление всего состояния
+          одним JSON-файлом.</p>
+          <div class="form-row" style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="btn small" id="state-export">Экспорт .json</button>
+            <input type="file" id="state-file"
+                   accept=".json,application/json" class="hidden">
+            <button class="btn small" id="state-pick">Импорт из файла…</button>
+          </div>
+          <p class="hint" id="state-status"></p>
+        </div>
       </div>
     </section>
   </main>

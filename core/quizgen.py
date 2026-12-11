@@ -307,6 +307,7 @@ def split_sentences(text: str) -> list[str]:
         lines.append(s)
     text = _ACCENT_RE.sub("", " ".join(lines))
     text = _PARENS_RE.sub(" ", text)
+    text = text.replace("*", "")          # реконструированные формы *Москы
     text = re.sub(r"\s+", " ", text)
     out = []
     for s in _SENT_SPLIT.split(text):
@@ -415,12 +416,16 @@ def _fmt_like(template: str, value: float) -> str:
 
 def _year_distractors(year: int, pool: list[int],
                       rng: random.Random) -> list[str]:
-    """Правдоподобные годы: сначала из текста, затем близкие ±1-10."""
-    cands = [y for y in pool if y != year]
+    """Правдоподобные годы: близкие текстовые, затем ±1-10 и дальние."""
+    near = [y for y in pool if y != year and abs(y - year) <= 200]
+    far = [y for y in pool if y != year and abs(y - year) > 200]
+    rng.shuffle(near)
+    cands = near
     cands += [year + d for d in
               (1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 7, -7, 10, -10, 1, -1,
                20, -20, 50, -50, 100, -100)]
     rng.shuffle(cands)
+    cands += far
     out, seen = [], {str(year)}
     for y in cands:
         s = str(y)
@@ -507,6 +512,11 @@ def _mutate_word(w: str) -> str:
     return w[0].upper() + w[1:]
 
 
+def _case_ending(word: str) -> str:
+    m = _CASE_END.search(word.lower())
+    return m.group(0) if m else ""
+
+
 def _entity_distractors(ent: str, pool_by_type: dict[str, list[str]],
                         rng: random.Random,
                         want_type: str = "термин") -> list[str]:
@@ -524,7 +534,18 @@ def _entity_distractors(ent: str, pool_by_type: dict[str, list[str]],
              for p in pool if not related(p, ent)]
     rng.shuffle(same)
     rng.shuffle(other)
-    cands = same + other
+    # Короткие ответы: мутация с сохранением падежа правдоподобнее
+    # чужеродной сущности («Нобелевскую» → «Вобелевскую», а не «СССР»).
+    muts: list[str] = []
+    words0 = ent.split()
+    if len(words0) <= 2:
+        for c in "БВГДКЛМНПРСТФ":
+            fake = c + words0[-1][1:]
+            if len(words0[-1]) >= 4 and not related(fake, ent):
+                muts.append(fake)
+        rng.shuffle(muts)
+        muts = muts[:3]
+    cands = same + muts + other
     out = list(dict.fromkeys(cands))[:3]
     words = ent.split()
     if len(out) < 3 and len(words) > 1:
@@ -572,12 +593,37 @@ def _tf_statement(s: str, start: int, end: int, kind: str, m,
     else:  # ent
         etype = _entity_type(raw, s, start)
         ds = _entity_distractors(raw, ents_pool, rng, want_type=etype)
-        if not ds:
-            return None
-        repl = ds[0]
+        end_r = _case_ending(raw.split()[-1])
+        same_case = [d for d in ds
+                     if len(d.split()) == len(raw.split())
+                     and _case_ending(d.split()[-1]) == end_r]
+        if same_case:
+            repl = same_case[0]
+        else:
+            # Сохраняем падеж: мутируем последнее слово ответа —
+            # «Москвы» → «Восквы», «Ричардом Фейнманом» → «…Вейнманом».
+            fake = _mutate_word(raw.split()[-1])
+            if not fake:
+                return None
+            repl = " ".join(raw.split()[:-1] + [fake])
+        if re.fullmatch(r"[IVXLCDM]+", repl):
+            return None                 # римские числа — плохая подмена
     if _norm(repl) == _norm(raw):
         return None
     return s[:start] + repl + s[end:]
+
+
+# Глагольные окончания — признак полноценной клаузы, а не именного
+# обрезка («Член-корреспондент Академии наук» — не вопрос).
+_VERB_END = re.compile(
+    r"(?:ется|ится|ются|утся|ился|илась|илось|ились|ался|алась|"
+    r"ет|ёт|ит|ут|ют|ат|ят|ил|ила|ило|или|л|ла|ло|ли|ся|ть)\b",
+    re.IGNORECASE)
+
+
+def _has_verb(stmt: str) -> bool:
+    return any(len(w) >= 4 and _VERB_END.search(w)
+               for w in stmt.split())
 
 
 def _is_year_str(raw: str) -> bool:
@@ -676,6 +722,7 @@ def offline_candidates(
             for m in _ENTITY_RE.finditer(s):
                 e = m.group(1).strip().strip("-")
                 if _norm(e) in _ENTITY_BAN or _norm(e) == title_norm or \
+                        re.fullmatch(r"[IVXLCDM]+", e) or \
                         (m.start(1) <= sent_start and len(e.split()) == 1):
                     continue
                 t = _entity_type(e, s, m.start(1))
@@ -713,7 +760,8 @@ def offline_candidates(
                 facts.append((m.start(1), m.end(1), "num", m))
         for m in _ENTITY_RE.finditer(s):
             ent = m.group(1).strip().strip("-")
-            if _norm(ent) not in _ENTITY_BAN:
+            if _norm(ent) not in _ENTITY_BAN and \
+                    not re.fullmatch(r"[IVXLCDM]+", ent):
                 facts.append((m.start(1), m.end(1), "ent", m))
         # Информативность предложения: факты + позиция + глагол.
         rank = _sentence_rank(s, si, len(facts))
@@ -754,24 +802,42 @@ def offline_candidates(
         for start, end, kind, m in facts:
             if made >= 2 or not free((start, end)):
                 continue
+            if kind in {"year", "num", "date"}:
+                # Число/год в диапазоне («456—457», «XII — XIII») или
+                # десятилетие («2020-х», «1980-м») — cloze даёт обрывы.
+                tail = s[end:end + 6]
+                if re.match(r"\s*[—–-]\s*[0-9IVXLCDM]", tail):
+                    continue            # край диапазона
+                if re.match(r"-?(?:х|е|м|й|ых|ого)\b", tail):
+                    continue            # «2020-х», «1980-м»
+            if kind in {"year", "num"} and \
+                    re.search(r"[0-9IVXLCDM]+\s*[—–-]\s*$",
+                              s[max(0, start - 14):start]):
+                continue                # второй элемент диапазона «N—M»
+            # Дистрактор, дословно встречающийся в тексте вопроса,
+            # бесплатно разоблачает себя («Квавар» внутри перечня).
+            cloze = _cloze(s, start, end)
+            cn = _norm(cloze)
             if kind == "date":
                 raw = m.group(0)
-                ds = _date_distractors(raw, dates_pool, rng)
+                ds = [d for d in _date_distractors(raw, dates_pool, rng)
+                      if _norm(d) not in cn]
                 if len(ds) < 3:
                     continue
                 out.append(Question(
-                    question=_cloze(s, start, end), answer=raw,
+                    question=cloze, answer=raw,
                     distractors=ds, explanation=s, qtype="дата",
                     difficulty=1, span_key=s[:60], rank=rank + 0.3))
             elif kind == "year":
                 if _next_word(end) in _UNIT_AFTER:
                     continue  # «1642 метра» — величина, а не год
                 year = int(m.group(1))
-                ds = _year_distractors(year, years_pool, rng)
+                ds = [d for d in _year_distractors(year, years_pool, rng)
+                      if _norm(d) not in cn]
                 if len(ds) < 3:
                     continue
                 out.append(Question(
-                    question=_cloze(s, start, end), answer=str(year),
+                    question=cloze, answer=str(year),
                     distractors=ds, explanation=s, qtype="дата",
                     difficulty=1, span_key=s[:60], rank=rank + 0.2))
             elif kind == "num":
@@ -782,11 +848,12 @@ def offline_candidates(
                     continue  # это год — обрабатывается выше
                 if len(val) < 2 and "." not in raw and "," not in raw:
                     continue  # слишком тривиальное число
-                ds = _num_distractors(raw, nums_pool, rng)
+                ds = [d for d in _num_distractors(raw, nums_pool, rng)
+                      if _norm(d) not in cn]
                 if len(ds) < 3:
                     continue
                 out.append(Question(
-                    question=_cloze(s, start, end), answer=raw,
+                    question=cloze, answer=raw,
                     distractors=ds, explanation=s, qtype="число",
                     difficulty=2, span_key=s[:60], rank=rank))
             else:  # ent
@@ -803,8 +870,10 @@ def offline_candidates(
                 if len(stem) >= 4 and stem in used_stems:
                     continue  # тот же объект в другом падеже
                 etype = _entity_type(ent, s, start)
-                ds = _entity_distractors(ent, ents_pool, rng,
-                                         want_type=etype)
+                ds = [d for d in
+                      _entity_distractors(ent, ents_pool, rng,
+                                          want_type=etype)
+                      if _norm(d) not in cn]
                 if len(ds) < 3:
                     continue
                 bonus = {"персона": 0.2, "место": 0.2}.get(etype, 0.0)
@@ -817,8 +886,8 @@ def offline_candidates(
             used_spans.append((start, end))
             made += 1
             made_facts.append((start, end, kind, m))
-        if made_facts:
-            facts_by_sent.append((si, s, rank, made_facts))
+        if facts:
+            facts_by_sent.append((si, s, rank, facts))
 
     # --- второй проход: «верно/неверно» (половина утверждений искажена)
     # и ввод ответа текстом по тем же фактам ---
@@ -826,17 +895,40 @@ def offline_candidates(
         stmt = s.rstrip(".!").strip()
         # Тире — признак определения или диапазона («X — это …»,
         # «I — II века»): как утверждение «верно/неверно» мутно.
-        if not (30 <= len(stmt) <= 260) or "—" in stmt or "–" in stmt:
+        # Без глагола — именной обрезок, а не утверждение.
+        nodash = re.sub(r"\d\s*[—–]\s*\d", "", stmt)
+        if not (30 <= len(stmt) <= 260) or "—" in nodash \
+                or "–" in nodash or not _has_verb(stmt):
             continue
-        start, end, kind, m = facts[0]
-        raw = (m.group(0) if kind == "date" else m.group(1)).strip()
-        # Искажение для ложных утверждений чередуется с истинными.
-        distort = rng.random() < 0.5
-        statement = _tf_statement(s, start, end, kind, m, ents_pool,
-                                  rng) if distort else stmt
-        if statement is None:
-            statement = stmt
-            distort = False
+
+        def _usable(f) -> bool:
+            st, en, k, mm = f
+            if k not in {"year", "num", "date"}:
+                return True
+            tail = s[en:en + 6]
+            if re.match(r"\s*[—–-]\s*[0-9IVXLCDM]", tail) or \
+                    re.match(r"-?(?:х|е|м|й|ых|ого)\b", tail):
+                return False
+            return not re.search(r"[0-9IVXLCDM]+\s*[—–-]\s*$",
+                                 s[max(0, st - 14):st])
+
+        usable = [f for f in facts if _usable(f)]
+        # Ложные утверждения чередуются с истинными — гарантирует
+        # присутствие обоих ответов при любом seed.
+        tf_made = sum(1 for q in out if q.qtype == "верно/неверно")
+        distort = tf_made % 2 == 0 and bool(usable)
+        if usable:
+            start, end, kind, m = usable[0]
+            raw = (m.group(0) if kind == "date"
+                   else m.group(1)).strip()
+            statement = _tf_statement(
+                s, start, end, kind, m, ents_pool, rng) \
+                if distort else stmt
+            if statement is None:
+                statement = stmt
+                distort = False
+        else:
+            statement, distort = stmt, False
         statement = statement.rstrip(".!").strip()
         if len(statement) <= 280:
             out.append(Question(
@@ -846,7 +938,7 @@ def offline_candidates(
                 explanation=s, qtype="верно/неверно",
                 difficulty=2 if distort else 1, span_key=s[:60],
                 rank=rank * 0.6))
-        if kind in {"ent", "year", "num", "date"} and \
+        if usable and kind in {"ent", "year", "num", "date"} and \
                 len(raw.split()) <= 5 and _norm(raw) != title_norm:
             out.append(Question(
                 question=_cloze_text(s, start, end), answer=raw,
@@ -867,10 +959,10 @@ def select_questions(
     score = 2·вес_типа − 0.4·|сложность − цель| + 0.4·rank;
     веса типов — внимание к слабым местам из адаптации, rank —
     информативность предложения-источника. Ограничения: ≤1 вопрос на
-    предложение и ≤60% вопросов одного типа.
+    предложение и ≤50% вопросов одного типа.
     """
     weights = type_weights or {}
-    type_cap = max(2, round(count * 0.6))
+    type_cap = max(2, round(count * 0.5))
     ranked = sorted(
         candidates,
         key=lambda q: -(2.0 * weights.get(q.qtype, 1.0)

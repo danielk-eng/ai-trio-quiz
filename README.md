@@ -11,6 +11,12 @@ pip install -r requirements.txt
 python -m apps.quiz
 ```
 
+## Скриншоты
+
+![quiz-adaptation](docs/screenshots/quiz-adaptation.png)
+![quiz-history](docs/screenshots/quiz-history.png)
+![quiz-newspaper](docs/screenshots/quiz-newspaper.png)
+
 ### quiz «Вечерняя викторина» (этап 3)
 
 Открыть http://127.0.0.1:8002 — вкладки «Первая полоса», «Викторина»,
@@ -141,6 +147,10 @@ explanation, type, difficulty}`; ответ парсится с валидаци
   или `POST /api/adaptation/reset` соответствующего приложения.
 - Полный сброс companion (память + диалог + персона + эмоции): кнопка
   `↺` в сайдбаре или `POST /api/reset`.
+- Экспорт/импорт полного состояния одним JSON: `GET /api/export` и
+  `POST /api/import` во всех трёх приложениях; кнопки — в футере
+  companion (⇩/⇧), в «Настройки → Данные → Состояние» planner и
+  «Редакция → Состояние редакции» quiz.
 
 ## Внешние сервисы
 
@@ -239,3 +249,8 @@ RSS/Atom-парсер на фикстурах, regex-парсер событий
 парсинг LLM-JSON (валидный/битый/обёрнутый), адаптация сложности и
 интересов, API-эндпоинты всех трёх приложений через TestClient — всё
 в офлайн-режиме без ключа и сети.
+## Материалы
+
+- [История работы с ИИ](docs/AI_HISTORY.md)
+- [Все скриншоты](docs/screenshots/)
+

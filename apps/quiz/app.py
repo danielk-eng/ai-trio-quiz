@@ -241,6 +241,19 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     def adaptation_reset() -> dict:
         return engine.reset_adaptation()
 
+    @app.get("/api/export")
+    def export() -> dict:
+        return engine.export_state()
+
+    @app.post("/api/import")
+    def import_state(data: dict) -> dict:
+        try:
+            counts = engine.import_state(data)
+        except (ValueError, TypeError, KeyError) as e:
+            raise HTTPException(
+                400, f"Некорректный файл импорта: {e}") from e
+        return {"ok": True, "imported": counts}
+
     @app.get("/api/memory")
     def memory(limit: int = 50) -> dict:
         recs = engine.memory.all(limit=limit)

@@ -4,6 +4,7 @@
 на «нет сети», поэтому темы и фактура берутся из демо-фикстур.
 """
 
+import json
 import pytest
 from fastapi.testclient import TestClient
 
@@ -158,3 +159,22 @@ def test_adaptation_reset(client):
     assert all(t["weight"] == 1.0 for t in ad["types"])
     assert all(t["interest"] == 0.5 for t in ad["topics"])
     assert any("сброс" in e["signal"] for e in ad["journal"])
+
+
+def test_export_import_roundtrip(client):
+    q = _create_quiz(client, "Луна")
+    exported = client.get("/api/export").json()
+    assert exported["app"] == "quiz" and exported["version"] == 1
+    blob = json.loads(json.dumps(exported))
+
+    client.post("/api/adaptation/reset")
+    r = client.post("/api/import", json=blob)
+    assert r.status_code == 200
+    assert r.json()["imported"]["quizzes"] >= 1
+    hist = client.get("/api/history").json()["quizzes"]
+    assert q["id"] in [h["id"] for h in hist]
+
+
+def test_import_invalid(client):
+    r = client.post("/api/import", json={"version": 9, "app": "quiz"})
+    assert r.status_code == 400

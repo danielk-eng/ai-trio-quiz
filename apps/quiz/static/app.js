@@ -765,6 +765,43 @@ $("#ad-reset").addEventListener("click", async () => {
   loadTopics();
 });
 
+$("#state-export").addEventListener("click", async () => {
+  const data = await api("/api/export");
+  const blob = new Blob([JSON.stringify(data, null, 2)],
+    { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "quiz-state.json";
+  a.click();
+  URL.revokeObjectURL(a.href);
+  $("#state-status").textContent = "Состояние выгружено в JSON.";
+});
+$("#state-pick").addEventListener("click", () => $("#state-file").click());
+$("#state-file").addEventListener("change", async (e) => {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (!f) return;
+  let data;
+  try {
+    data = JSON.parse(await f.text());
+  } catch (err) {
+    $("#state-status").textContent = "Файл не читается: " + err.message;
+    return;
+  }
+  if (!confirm(`Импортировать состояние из «${f.name}»? ` +
+               "Текущие данные будут заменены.")) return;
+  try {
+    const r = await post("/api/import", data);
+    const total = Object.values(r.imported || {})
+      .reduce((a, b) => a + b, 0);
+    $("#state-status").textContent =
+      `Состояние восстановлено: ${total} записей.`;
+    loadAdaptation(); loadTopics(); updateReviewBadge();
+  } catch (err) {
+    $("#state-status").textContent = "Не удалось импортировать: " + err.message;
+  }
+});
+
 /* ---------- init ---------- */
 loadHealth();
 loadTopics();
