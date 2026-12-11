@@ -382,6 +382,54 @@ td.num { font-variant-numeric: tabular-nums; text-align: right; }
 .j-row .j-sig { color: var(--ink-dim); }
 .j-row .j-val { font-variant-numeric: tabular-nums; }
 
+/* ---------- Анкета читателя ---------- */
+.reader-card {
+  border: 3px double var(--rule-strong); background: var(--paper-card);
+  padding: 18px 24px; box-shadow: 2px 2px 0 var(--shadow);
+  max-width: 760px;
+}
+.reader-card .kicker { text-align: center; }
+.reader-block { margin: 14px 0; }
+.reader-block h3 {
+  margin: 0 0 8px; font-size: 14px; font-variant: small-caps;
+  letter-spacing: .08em; color: var(--ink-dim);
+  border-bottom: 1px solid var(--rule); padding-bottom: 5px;
+}
+.chips { display: flex; gap: 7px; flex-wrap: wrap; margin-bottom: 10px; }
+.chip {
+  font-family: inherit; font-size: 12.5px; cursor: pointer;
+  border: 1px solid var(--rule); background: var(--paper);
+  color: var(--ink); padding: 4px 12px; border-radius: 999px;
+  font-variant: small-caps; letter-spacing: .04em;
+}
+.chip:hover { border-color: var(--accent-ink); color: var(--accent-ink); }
+.chip.on {
+  background: var(--accent); border-color: var(--accent);
+  color: #fff7e6;
+}
+.age-row { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
+.age-word { font-style: italic; color: var(--ink-dim); font-size: 13px; }
+.age-row input {
+  width: 76px; text-align: center; font-variant-numeric: tabular-nums;
+}
+
+/* ---------- «Подобрано для тебя» ---------- */
+.for-you {
+  border: 1px solid var(--rule-strong); background: var(--paper-soft);
+  padding: 14px 18px 8px; margin-bottom: 22px;
+  box-shadow: 2px 2px 0 var(--shadow);
+}
+.fy-kicker {
+  font-size: 11px; letter-spacing: .3em; text-transform: uppercase;
+  color: var(--accent-ink);
+}
+.fy-sub {
+  font-style: italic; color: var(--ink-dim); font-size: 12.5px;
+  margin: 2px 0 10px;
+}
+.for-you .topics-grid { padding-bottom: 8px; }
+.for-you .hint { margin: 0 0 10px; }
+
 .colophon { font-size: 12px; color: var(--ink-dim); text-align: center; padding-top: 10px; font-style: italic; }
 
 @media (max-width: 720px) {

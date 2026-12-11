@@ -126,6 +126,40 @@ async def fetch_any(article: str) -> WikiArticle:
     return await fetch_article(article)
 
 
+async def search_titles(query: str, limit: int = 5,
+                        timeout: float = WIKI_TIMEOUT_SEC) -> list[dict]:
+    """Поиск статей Wikipedia по запросу (opensearch API, без ключа).
+
+    Возвращает [{article, title, description}]; при недоступности сети
+    бросает исключение — вызывающий код решает, есть ли фолбэк.
+    """
+    query = query.strip()
+    if not query:
+        return []
+    async with httpx.AsyncClient(
+            timeout=httpx.Timeout(timeout), follow_redirects=True,
+            headers={"User-Agent": WIKI_USER_AGENT}) as http:
+        resp = await http.get(WIKI_API_URL, params={
+            "action": "opensearch", "search": query, "limit": limit,
+            "namespace": "0", "format": "json", "formatversion": "2"})
+        resp.raise_for_status()
+        j = resp.json()
+    if not isinstance(j, list) or len(j) < 3:
+        return []
+    titles = j[1] if isinstance(j[1], list) else []
+    descs = j[2] if isinstance(j[2], list) else []
+    out = []
+    for i, t in enumerate(titles[:limit]):
+        if not isinstance(t, str) or not _ok_article(t.replace(" ", "_")):
+            continue
+        out.append({
+            "article": t.replace(" ", "_"),
+            "title": t.replace("_", " "),
+            "description": str(descs[i]) if i < len(descs) else "",
+        })
+    return out
+
+
 # ----------------------------------------------------------------------
 # Демо-фолбэк
 # ----------------------------------------------------------------------

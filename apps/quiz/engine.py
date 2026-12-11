@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import sqlite3
@@ -19,12 +20,15 @@ from core.adaptation import AdaptationStore
 from core.llm import LLMClient, LLMError, LLMSettings
 from core.memory import MemoryStream
 
+from . import profile as PROF
 from . import questions as Q
 from . import wiki
 from .config import (ARTICLE_TTL_SEC, BLITZ_GRACE_SEC, BLITZ_SECONDS,
                      DAILY_PER_TOPIC, DAILY_TOPICS, LLM_MAX_TOKENS,
-                     QUIZ_Q_MAX, QUIZ_Q_MIN, SM2_FIRST_DAYS,
-                     SM2_LAPSE_SEC, SM2_SECOND_DAYS, TREND_TTL_SEC)
+                     PERSONAL_TOPICS_SHOW, QUIZ_Q_MAX, QUIZ_Q_MIN,
+                     SM2_FIRST_DAYS, SM2_LAPSE_SEC, SM2_SECOND_DAYS,
+                     TREND_TTL_SEC, WIKI_SEARCH_MAX_INTERESTS,
+                     WIKI_SEARCH_PER_INTEREST)
 
 DATA_DIR = Path(__file__).parent / "data"
 
@@ -107,6 +111,10 @@ CREATE TABLE IF NOT EXISTS question_marks (
     PRIMARY KEY (quiz_id, q_index)
 );
 CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS preferences (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
@@ -274,6 +282,94 @@ class QuizEngine:
         self._conn.commit()
 
     # ------------------------------------------------------------------
+    # Профиль читателя (анкета: интересы + возрастной диапазон)
+    # ------------------------------------------------------------------
+
+    PROFILE_KEY = "reader_profile"
+
+    def get_profile(self) -> dict[str, Any]:
+        """Профиль читателя; битая запись трактуется как пустая."""
+        row = self._conn.execute(
+            "SELECT value FROM preferences WHERE key=?",
+            (self.PROFILE_KEY,)).fetchone()
+        if row is None:
+            return PROF.default_profile()
+        try:
+            return PROF.validate_profile(json.loads(row["value"]))
+        except (ValueError, json.JSONDecodeError):
+            return PROF.default_profile()
+
+    def profile_view(self) -> dict[str, Any]:
+        """Профиль для API/UI: данные, полоса возраста, пресеты."""
+        prof = self.get_profile()
+        band = PROF.age_band(prof)
+        age = PROF.effective_age(prof)
+        lo, hi = prof["age_min"], prof["age_max"]
+        return {
+            "profile": prof,
+            "interests": prof["interests"],
+            "age_min": lo, "age_max": hi,
+            "age_label": (f"{lo}–{hi}" if lo is not None and hi is not None
+                          else str(lo or hi) if age is not None else ""),
+            "band": band,
+            "band_label": PROF.BANDS[band]["label"] if band else None,
+            "band_note": PROF.BANDS[band]["note"] if band else None,
+            "presets": [p["label"] for p in PROF.INTEREST_PRESETS],
+        }
+
+    def save_profile(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Сохраняет анкету; при смене возрастной полосы — сигнал
+        age_band в журнал адаптации и небольшая корректировка
+        целевой сложности."""
+        prof = PROF.validate_profile(data)
+        old = self.get_profile()
+        old_band = PROF.age_band(old)
+        band = PROF.age_band(prof)
+        self._conn.execute(
+            "INSERT INTO preferences(key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (self.PROFILE_KEY, json.dumps(prof, ensure_ascii=False)))
+        self._conn.commit()
+        if band != old_band:
+            age = PROF.effective_age(prof)
+            if band:
+                self.adaptation.set(
+                    "age_band", round(age or 0, 1),
+                    signal=(f"анкета читателя: возраст "
+                            f"{prof['age_min']}–{prof['age_max']}, "
+                            f"полоса «{PROF.BANDS[band]['label']}»"))
+                nudge = PROF.BAND_DIFFICULTY_NUDGE.get(band, 0.0)
+                if nudge:
+                    self.adaptation.adjust(
+                        "difficulty_level", nudge,
+                        signal=f"подстройка сложности под полосу "
+                               f"«{PROF.BANDS[band]['label']}»")
+            elif old_band:
+                self.adaptation.set(
+                    "age_band", 0.0,
+                    signal="анкета читателя: возраст убран")
+        self.memory.add(
+            f"[анкета] интересы: {', '.join(prof['interests']) or '—'}; "
+            f"возраст: {prof['age_min']}–{prof['age_max'] or '—'}",
+            type="profile", importance=4)
+        return self.profile_view()
+
+    def _validate_imported_profile(self, tables: dict[str, Any]) -> None:
+        """Профиль в файле импорта должен проходить валидацию анкеты."""
+        rows = tables.get("preferences")
+        if not isinstance(rows, list):
+            return
+        for row in rows:
+            if not isinstance(row, dict) or \
+                    row.get("key") != self.PROFILE_KEY:
+                continue
+            try:
+                PROF.validate_profile(json.loads(str(row.get("value"))))
+            except (ValueError, json.JSONDecodeError) as e:
+                raise ValueError(
+                    f"некорректный профиль читателя в файле: {e}") from e
+
+    # ------------------------------------------------------------------
     # Экспорт/импорт состояния (как в companion: весь слепок в JSON)
     # ------------------------------------------------------------------
 
@@ -281,6 +377,7 @@ class QuizEngine:
         "trend_cache", "article_cache", "quizzes", "attempts",
         "review_cards", "question_marks", "meta",
         "adaptation_params", "adaptation_meta", "adaptation_log",
+        "preferences",
     )
 
     def export_state(self) -> dict[str, Any]:
@@ -304,6 +401,7 @@ class QuizEngine:
         tables = data.get("tables")
         if not isinstance(tables, dict):
             raise ValueError("нет раздела «tables»")
+        self._validate_imported_profile(tables)
         counts: dict[str, int] = {}
         with self._conn:
             for t, rows in tables.items():
@@ -385,6 +483,70 @@ class QuizEngine:
                 "error": self._meta_get("trend_error")}
 
     # ------------------------------------------------------------------
+    # «Подобрано для тебя»: темы по анкете читателя
+    # ------------------------------------------------------------------
+
+    async def personal_topics(self) -> dict[str, Any]:
+        """Темы под заявленные интересы.
+
+        Онлайн: Wikipedia opensearch по каждой рубрике, отфильтрованный
+        по релевантности заголовка. Всегда: офлайн-пул с матчингом по
+        ключевым словам. Без анкеты — пустой список.
+        """
+        prof = self.get_profile()
+        interests = prof["interests"]
+        base = {"interests": interests,
+                "demo": self._meta_get("demo") == "1"}
+        if not interests:
+            return {**base, "topics": [], "reason": "no_interests"}
+        found: list[dict[str, Any]] = []
+        # --- онлайн-поиск по рубрикам ---
+        queries = interests[:WIKI_SEARCH_MAX_INTERESTS]
+        results = await asyncio.gather(
+            *(wiki.search_titles(q, limit=WIKI_SEARCH_PER_INTEREST)
+              for q in queries),
+            return_exceptions=True)
+        for interest, res in zip(queries, results):
+            if not isinstance(res, list):
+                continue
+            kept = 0
+            for r in res:
+                if not PROF.title_relevant(interest, r["title"]):
+                    continue
+                found.append({
+                    "article": r["article"], "title": r["title"],
+                    "description": r.get("description", ""),
+                    "matched": [interest], "source": "wiki",
+                    # wiki-хиты уже отфильтрованы по релевантности —
+                    # ставим выше очков пулового матчинга
+                    "score": 100.0})
+                kept += 1
+                if kept >= 2:
+                    break
+        # --- офлайн-пул ---
+        for m in PROF.match_pool(interests, limit=PERSONAL_TOPICS_SHOW * 2):
+            found.append({**m, "source": "pool", "score": m["score"]})
+        # дедупликация по каноническому ключу темы
+        seen: set[str] = set()
+        topics: list[dict[str, Any]] = []
+        found.sort(key=lambda t: (-t["score"],
+                                  0 if t["source"] == "wiki" else 1,
+                                  t["title"]))
+        for t in found:
+            key = topic_key(t["article"])
+            if key in seen:
+                continue
+            seen.add(key)
+            topics.append({
+                "article": t["article"], "title": t["title"],
+                "matched": t["matched"], "source": t["source"],
+                "description": t.get("description", ""),
+            })
+            if len(topics) >= PERSONAL_TOPICS_SHOW:
+                break
+        return {**base, "topics": topics}
+
+    # ------------------------------------------------------------------
     # Фактура: статья Wikipedia с кэшем
     # ------------------------------------------------------------------
 
@@ -424,9 +586,29 @@ class QuizEngine:
         return {t: self.adaptation.get(f"qtype:{t}", 1.0)
                 for t in Q.QUESTION_TYPES}
 
+    def _generation_params(self) -> tuple[int, float,
+                                          dict[str, float], str]:
+        """Параметры генерации с учётом анкеты читателя.
+
+        Возрастной диапазон сдвигает целевую сложность и веса типов
+        вопросов (см. profile.AGE_STYLES) и даёт LLM-инструкцию по
+        аудитории. Возвращает (count, target, weights, age_note).
+        """
+        count, target = self._quiz_size()
+        weights = self._type_weights()
+        style = PROF.age_style_for(self.get_profile())
+        if style:
+            target = max(1.0, min(3.0,
+                                  target + style["difficulty_shift"]))
+            bias = style.get("type_bias") or {}
+            weights = {t: weights[t] * bias.get(t, 1.0)
+                       for t in weights}
+        return count, target, weights, style.get("note", "")
+
     async def _gen_llm(self, title: str, text: str, count: int,
                        target: float,
-                       weights: dict[str, float]) -> list[Q.Question] | None:
+                       weights: dict[str, float],
+                       age_note: str = "") -> list[Q.Question] | None:
         """LLM-генерация с повторной попыткой при битом JSON.
 
         Работает и в офлайн-режиме: офлайн-движок core/llm.py отвечает
@@ -439,7 +621,8 @@ class QuizEngine:
                                 reverse=True)[:3])
         for attempt in range(2):
             try:
-                msgs = Q.build_llm_messages(title, text, count, label, hint)
+                msgs = Q.build_llm_messages(title, text, count, label,
+                                            hint, age_note=age_note)
                 if attempt:
                     msgs.append({"role": "user", "content":
                                  "Ответ не распарсился. Пришли только "
@@ -455,18 +638,27 @@ class QuizEngine:
 
     async def _gen_for_article(
         self, art: wiki.WikiArticle, count: int, target: float,
-        weights: dict[str, float],
+        weights: dict[str, float], age_note: str = "",
     ) -> tuple[list[Q.Question], str]:
         """Вопросы по статье: LLM-путь, иначе офлайн-фолбэк."""
         llm_qs = await self._gen_llm(art.title, art.text, count,
-                                     target, weights)
+                                     target, weights, age_note)
         if llm_qs:
             qs = Q.select_questions(llm_qs, count, target, weights)
             if qs:
+                self._apply_age_delta(qs)
                 return qs, "offline" if self.llm.offline else "llm"
         qs = Q.generate_offline(art.title, art.text, count, target,
                                 weights)
+        self._apply_age_delta(qs)
         return qs, "offline" if self.llm.offline else "offline-fallback"
+
+    def _apply_age_delta(self, qs: list[Q.Question]) -> None:
+        """Возрастная полоса сдвигает сложность каждого вопроса."""
+        delta = PROF.age_difficulty_delta(self.get_profile())
+        if delta:
+            for q in qs:
+                q.difficulty = max(1, min(3, q.difficulty + delta))
 
     def _insert_quiz(self, topic: str, art_title: str, article: str,
                      url: str, generator: str, qs: list[Q.Question],
@@ -491,11 +683,10 @@ class QuizEngine:
             raise ValueError("Пустая тема")
         if mode not in ("normal", "blitz"):
             raise ValueError("Неизвестный режим")
-        count, target = self._quiz_size()
-        weights = self._type_weights()
+        count, target, weights, age_note = self._generation_params()
         art = await self._article(topic)
         qs, generator = await self._gen_for_article(art, count, target,
-                                                    weights)
+                                                    weights, age_note)
         if not qs:
             raise ValueError(f"Не удалось сгенерировать вопросы по «{topic}»")
         for q in qs:
@@ -776,8 +967,7 @@ class QuizEngine:
             "LIMIT ?", (DAILY_TOPICS,)).fetchall()
         if not topics:
             raise ValueError("Нет тем для викторины дня")
-        _, target = self._quiz_size()
-        weights = self._type_weights()
+        count, target, weights, age_note = self._generation_params()
         qs_all: list[Q.Question] = []
         titles, thumb, first_article = [], "", ""
         for t in topics:
@@ -786,7 +976,7 @@ class QuizEngine:
             except Exception:
                 continue
             qs, gen = await self._gen_for_article(
-                art, DAILY_PER_TOPIC, target, weights)
+                art, DAILY_PER_TOPIC, target, weights, age_note)
             for q in qs:
                 q.source = art.title
             qs_all += qs

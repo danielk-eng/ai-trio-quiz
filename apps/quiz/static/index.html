@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Вечерняя викторина</title>
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="static/style.css">
 </head>
 <body>
 <div class="paper">
@@ -18,6 +18,7 @@
     <div class="tagline">заголовки Wikipedia → вопросы редакции</div>
     <nav class="sections" id="sections">
       <button class="tab active" data-tab="topics">Первая полоса</button>
+      <button class="tab" data-tab="profile">Анкета</button>
       <button class="tab" data-tab="quiz" id="tab-btn-quiz">Викторина</button>
       <button class="tab" data-tab="review">Повторение <sup id="review-badge" class="sup-badge hidden">0</sup></button>
       <button class="tab" data-tab="stats">Сводка</button>
@@ -27,7 +28,7 @@
     <div class="rule"></div>
     <div class="status-line">
       <span id="sb-llm">…</span> · <span id="sb-trends"></span> ·
-      <span id="sb-diff"></span>
+      <span id="sb-diff"></span> · <span id="sb-profile"></span>
       <button id="theme-toggle" class="linklike">ночной выпуск ◐</button>
     </div>
     <div class="rule thick"></div>
@@ -47,6 +48,8 @@
         <div class="daily-history" id="daily-history"></div>
       </div>
 
+      <div id="for-you"></div>
+
       <div class="page-head">
         <h2 class="headline">Заголовки дня</h2>
         <button class="btn" id="refresh-topics">⟳ Свежие тренды</button>
@@ -61,6 +64,44 @@
         <button class="btn" id="custom-create">Составить викторину</button>
       </div>
       <div id="topics-list"></div>
+    </section>
+
+    <!-- Анкета читателя -->
+    <section id="tab-profile" class="tab-page">
+      <div class="page-head">
+        <h2 class="headline">Анкета читателя</h2>
+      </div>
+      <div class="reader-card">
+        <div class="kicker">подписной лист</div>
+        <p class="hint">Отметьте рубрики, что вам по душе, или впишите
+        свои — редакция подберёт темы первой полосы под ваши интересы.
+        Возраст задаёт глубину и стиль вопросов, как класс в учебнике.</p>
+        <div class="reader-block">
+          <h3>Рубрики</h3>
+          <div class="chips" id="interest-chips"></div>
+          <div class="form-row">
+            <input type="text" id="interest-custom"
+                   placeholder="Свои рубрики через запятую: космос, история…">
+          </div>
+        </div>
+        <div class="reader-block">
+          <h3>Возраст читателя, лет</h3>
+          <div class="age-row">
+            <span class="age-word">от</span>
+            <input type="number" id="age-min" min="3" max="110"
+                   placeholder="25">
+            <span class="age-word">до</span>
+            <input type="number" id="age-max" min="3" max="110"
+                   placeholder="30">
+          </div>
+          <div class="chips" id="age-presets"></div>
+        </div>
+        <div class="form-row">
+          <button class="btn primary" id="profile-save">Сохранить анкету</button>
+          <button class="btn" id="profile-clear">Очистить</button>
+          <span class="hint" id="profile-status" style="margin:0"></span>
+        </div>
+      </div>
     </section>
 
     <!-- Викторина -->
@@ -168,6 +209,6 @@
     «Вечерняя викторина» · отпечатано офлайн-движком · фактура — Wikipedia
   </footer>
 </div>
-<script src="/static/app.js"></script>
+<script src="static/app.js"></script>
 </body>
 </html>

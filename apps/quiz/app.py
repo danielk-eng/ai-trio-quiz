@@ -51,6 +51,12 @@ class DailyIn(BaseModel):
     mode: str = "normal"
 
 
+class ProfileIn(BaseModel):
+    interests: list[str] = Field(default_factory=list, max_length=8)
+    age_min: int | None = Field(default=None, ge=3, le=110)
+    age_max: int | None = Field(default=None, ge=3, le=110)
+
+
 class AddQuestionIn(BaseModel):
     question: str = Field(min_length=5, max_length=400)
     answer: str = Field(min_length=1, max_length=120)
@@ -96,6 +102,23 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     @app.post("/api/topics/refresh")
     async def topics_refresh() -> dict:
         return await engine.trending(force=True)
+
+    @app.get("/api/personal-topics")
+    async def personal_topics() -> dict:
+        return await engine.personal_topics()
+
+    # ---------------- Анкета читателя ----------------
+
+    @app.get("/api/profile")
+    def profile_get() -> dict:
+        return engine.profile_view()
+
+    @app.post("/api/profile")
+    def profile_save(req: ProfileIn) -> dict:
+        try:
+            return engine.save_profile(req.model_dump())
+        except ValueError as e:
+            raise HTTPException(422, str(e))
 
     # ---------------- Викторины ----------------
 

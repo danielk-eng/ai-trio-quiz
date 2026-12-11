@@ -11,3 +11,8 @@ __pycache__/
 apps/*/data/
 *.db
 *.sqlite3
+
+# Local serverless dev data
+.data/
+.vercel
+.env*

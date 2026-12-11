@@ -46,10 +46,12 @@ def build_llm_messages(
     count: int,
     difficulty_label: str,
     type_hint: str = "",
+    age_note: str = "",
 ) -> list[dict]:
     """Сообщения для chat(): просим строгий JSON без markdown."""
     types = ", ".join(QUESTION_TYPES)
     hint = f" Предпочтительные типы вопросов: {type_hint}." if type_hint else ""
+    audience = f" Аудитория викторины: {age_note}." if age_note else ""
     return [
         {"role": "system", "content": (
             "Ты — генератор вопросов для учебной викторины по тексту "
@@ -66,7 +68,7 @@ def build_llm_messages(
             "вопрос со свободным вводом ответа, distractors пустой.")},
         {"role": "user", "content": (
             f"Тема статьи: «{title}». Составь {count} {difficulty_label} "
-            f"вопросов по тексту ниже.{hint}\n\n{text}")},
+            f"вопросов по тексту ниже.{hint}{audience}\n\n{text}")},
     ]
 
 
