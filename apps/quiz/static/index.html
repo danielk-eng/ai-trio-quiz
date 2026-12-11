@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Вечерняя викторина</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="paper">
+  <header class="masthead">
+    <div class="rule thick"></div>
+    <div class="dateline-row">
+      <span id="dateline">…</span>
+      <span class="dateline-right">Интеллектуальный клуб · <span id="llm-badge">…</span></span>
+    </div>
+    <h1 class="nameplate">Вечерняя викторина</h1>
+    <div class="tagline">заголовки Wikipedia → вопросы редакции</div>
+    <nav class="sections" id="sections">
+      <button class="tab active" data-tab="topics">Первая полоса</button>
+      <button class="tab" data-tab="quiz" id="tab-btn-quiz">Викторина</button>
+      <button class="tab" data-tab="review">Повторение <sup id="review-badge" class="sup-badge hidden">0</sup></button>
+      <button class="tab" data-tab="stats">Сводка</button>
+      <button class="tab" data-tab="history">Архив</button>
+      <button class="tab" data-tab="adaptation">Редакция</button>
+    </nav>
+    <div class="rule"></div>
+    <div class="status-line">
+      <span id="sb-llm">…</span> · <span id="sb-trends"></span> ·
+      <span id="sb-diff"></span>
+      <button id="theme-toggle" class="linklike">ночной выпуск ◐</button>
+    </div>
+    <div class="rule thick"></div>
+  </header>
+
+  <main>
+    <!-- Первая полоса: темы + викторина дня -->
+    <section id="tab-topics" class="tab-page active">
+      <div class="daily-banner" id="daily-banner">
+        <div class="daily-kicker">Выпуск дня</div>
+        <div class="daily-title">Викторина дня</div>
+        <div class="daily-sub" id="daily-sub">пять главных тем выпуска · по паре вопросов из каждой</div>
+        <div class="daily-actions">
+          <button class="btn primary" id="daily-start">Играть</button>
+          <label class="mode-check"><input type="checkbox" id="blitz-mode"> блиц — 15 секунд на вопрос</label>
+        </div>
+        <div class="daily-history" id="daily-history"></div>
+      </div>
+
+      <div class="page-head">
+        <h2 class="headline">Заголовки дня</h2>
+        <button class="btn" id="refresh-topics">⟳ Свежие тренды</button>
+      </div>
+      <p class="hint">Топ статей русской Wikipedia за <span id="trend-day">…</span>.
+      Редакция подаёт выше темы, что вы выбирали чаще.</p>
+      <div class="notice hidden" id="demo-notice">
+        Wikipedia недоступна — выпуск свёрстан из демо-фикстур.
+      </div>
+      <div class="form-row" id="custom-row">
+        <input type="text" id="custom-topic" placeholder="Своя тема: статья Wikipedia, напр. «Марс»">
+        <button class="btn" id="custom-create">Составить викторину</button>
+      </div>
+      <div id="topics-list"></div>
+    </section>
+
+    <!-- Викторина -->
+    <section id="tab-quiz" class="tab-page">
+      <div id="quiz-empty">
+        <p class="hint">Полоса пуста — выберите заголовок на первой полосе
+        или сыграйте «Викторину дня».</p>
+      </div>
+      <div id="quiz-play" class="hidden">
+        <div class="page-head">
+          <div>
+            <div class="kicker" id="quiz-kicker">викторина</div>
+            <h2 class="headline" id="quiz-title"></h2>
+          </div>
+          <div class="quiz-head-actions">
+            <span class="badge" id="quiz-gen"></span>
+            <button class="btn small" id="quiz-edit-toggle">Править выпуск</button>
+          </div>
+        </div>
+        <div class="hud">
+          <span class="hud-item">Очки: <b id="hud-points">0</b></span>
+          <span class="hud-item" id="hud-combo-wrap">Серия: <b id="hud-combo">×0</b></span>
+          <span class="hud-item timer hidden" id="hud-timer-wrap">Таймер: <b id="hud-timer">15</b></span>
+          <div class="lifelines">
+            <button class="btn small life" id="life-fifty" title="Убрать два неверных варианта">50/50</button>
+            <button class="btn small life" id="life-skip" title="Пропустить без штрафа к серии">Пропуск ×2</button>
+          </div>
+        </div>
+        <div class="toc-progress" id="toc-progress"></div>
+        <div id="question-box"></div>
+      </div>
+      <div id="quiz-edit" class="hidden"></div>
+      <div id="quiz-result" class="hidden"></div>
+    </section>
+
+    <!-- Повторение -->
+    <section id="tab-review" class="tab-page">
+      <div class="page-head">
+        <h2 class="headline">Повторение ошибок</h2>
+      </div>
+      <p class="hint">Карточки по методу SM-2: неверно отвеченные вопросы
+      возвращаются через растущие интервалы.</p>
+      <div id="review-summary" class="hint"></div>
+      <div id="review-box"></div>
+    </section>
+
+    <!-- Сводка -->
+    <section id="tab-stats" class="tab-page">
+      <div class="page-head"><h2 class="headline">Сводка редакции</h2></div>
+      <div id="stats-box"></div>
+    </section>
+
+    <!-- Архив -->
+    <section id="tab-history" class="tab-page">
+      <div class="page-head"><h2 class="headline">Архив выпусков</h2></div>
+      <p class="hint">Созданные викторины и результаты прохождения.</p>
+      <div id="history-list"></div>
+      <div id="history-detail"></div>
+    </section>
+
+    <!-- Редакция (адаптация) -->
+    <section id="tab-adaptation" class="tab-page">
+      <div class="page-head">
+        <h2 class="headline">Редакционные веса</h2>
+        <button class="btn danger" id="ad-reset">Сбросить веса</button>
+      </div>
+      <p class="hint">Что редакция выучила на ваших ответах: уровень
+      сложности, веса типов вопросов и интерес к темам.</p>
+      <div class="ad-grid">
+        <div class="panel">
+          <h3>Сложность и типы вопросов</h3>
+          <table class="w" id="types-table"></table>
+        </div>
+        <div class="panel">
+          <h3>Интерес к темам</h3>
+          <table class="w" id="topics-table"></table>
+          <div id="topics-empty" class="hint"></div>
+        </div>
+        <div class="panel full">
+          <h3>Журнал сигналов</h3>
+          <div class="journal" id="journal"></div>
+        </div>
+        <div class="panel full">
+          <h3>Память редакции</h3>
+          <div class="journal" id="memory-log"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="colophon">
+    <div class="rule"></div>
+    «Вечерняя викторина» · отпечатано офлайн-движком · фактура — Wikipedia
+  </footer>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>
