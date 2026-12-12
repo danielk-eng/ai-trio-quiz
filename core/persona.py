@@ -32,6 +32,25 @@ TRAIT_LABELS = {
 }
 
 
+def clean_friends(raw: object) -> list[dict]:
+    """Друзья персонажа: [{name, role, relation}] — только строки, ≤ 10."""
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for f in raw[:10]:
+        if not isinstance(f, dict):
+            continue
+        name = str(f.get("name") or "").strip()[:60]
+        if not name:
+            continue
+        out.append({
+            "name": name,
+            "role": str(f.get("role") or "").strip()[:120],
+            "relation": str(f.get("relation") or "").strip()[:120],
+        })
+    return out
+
+
 @dataclass
 class PersonaCard:
     name: str = "Мира"
@@ -41,6 +60,9 @@ class PersonaCard:
         "Живёт в небольшом городе, работает иллюстратором на удалёнке, "
         "любит утренние прогулки, комиксы и выращивать травы на подоконнике."
     )
+    city: str = ""
+    country: str = ""
+    friends: list[dict] = field(default_factory=list)
     baseline_valence: float = 0.2
     baseline_arousal: float = 0.35
 
@@ -58,11 +80,21 @@ class PersonaCard:
             traits={**DEFAULT_TRAITS, **(data.get("traits") or {})},
             speech_style=data.get("speech_style", cls.speech_style),
             bio=data.get("bio", cls.bio),
+            city=str(data.get("city") or "")[:120],
+            country=str(data.get("country") or "")[:120],
+            friends=clean_friends(data.get("friends")),
             baseline_valence=data.get("baseline_valence", cls.baseline_valence),
             baseline_arousal=data.get("baseline_arousal", cls.baseline_arousal),
         )
         card.clamp_traits()
         return card
+
+    def place(self) -> str:
+        """«Город, Страна» для промптов и ленты новостей."""
+        city, country = self.city.strip(), self.country.strip()
+        if city and country:
+            return f"{city}, {country}"
+        return city or country
 
     def style_instructions(self) -> str:
         """Текстовое описание характера для системного промпта."""

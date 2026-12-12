@@ -62,6 +62,7 @@
       <div class="form-row" id="custom-row">
         <input type="text" id="custom-topic" placeholder="Своя тема: статья Wikipedia, напр. «Марс»">
         <button class="btn" id="custom-create">Составить викторину</button>
+        <button class="btn" id="custom-batch">Набор ×5</button>
       </div>
       <div id="topics-list"></div>
     </section>
@@ -110,6 +111,7 @@
         <p class="hint">Полоса пуста — выберите заголовок на первой полосе
         или сыграйте «Викторину дня».</p>
       </div>
+      <div id="batch-panel" class="hidden"></div>
       <div id="quiz-play" class="hidden">
         <div class="page-head">
           <div>
@@ -118,9 +120,12 @@
           </div>
           <div class="quiz-head-actions">
             <span class="badge" id="quiz-gen"></span>
+            <span class="badge status-badge" id="quiz-status"></span>
+            <button class="btn small" id="quiz-materials-btn">Материалы</button>
             <button class="btn small" id="quiz-edit-toggle">Править выпуск</button>
           </div>
         </div>
+        <div id="quiz-materials" class="hidden"></div>
         <div class="hud">
           <span class="hud-item">Очки: <b id="hud-points">0</b></span>
           <span class="hud-item" id="hud-combo-wrap">Серия: <b id="hud-combo">×0</b></span>

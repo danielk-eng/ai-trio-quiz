@@ -550,6 +550,15 @@ def _facts_from_memory(system: str) -> dict[str, str]:
     return facts
 
 
+def _news_headlines(system: str) -> list[tuple[str, str]]:
+    """(заголовок, источник) из блока «Свежие новости» системного промпта."""
+    out: list[tuple[str, str]] = []
+    for m in re.finditer(r"^\s*-\s*«(.+?)»\s*—\s*(.+?)\s*$", system,
+                         re.MULTILINE):
+        out.append((m.group(1).strip(), m.group(2).strip()))
+    return out
+
+
 def _last_life_event(system: str) -> str | None:
     """Последнее событие «[жизнь] …» из воспоминаний системного промпта."""
     events = [m.group(1).strip() for m in
@@ -807,6 +816,11 @@ def _offline_persona_reply(
         r"\bа что ты\b|\bа ты\b", low))
     story_req = bool(re.search(r"\b(расскажи|поведай)\b", low)) and not \
         bool(re.search(r"(?:о|про)\s+себ|кто ты", low))
+    news_req = bool(re.search(
+        r"новост|что\s+(?:нового\s+в|случилось|происходит)|"
+        r"что\s+в\s+городе|что\s+там\s+у\s+тебя|свежие\s+события|"
+        r"что\s+по\s+новостям|городские\s+новости",
+        low))
     silence = not re.search(r"[а-яёa-z0-9]", low) or \
         low.strip() in {"м", "мм", "ммм", "хм", "эм", "ээ", "а", "ну",
                         "ага", "угу", "и", "…"}
@@ -951,6 +965,34 @@ def _offline_persona_reply(
     elif mirror:
         reply = _mirror_reply(low, activity, bio, system, name,
                               uname_part, salt, prev_norm, prev_sents)
+
+    # --- новости города ---
+    elif news_req:
+        headlines = _news_headlines(system)
+        if not headlines:
+            templates = [
+                "Новостная лента сейчас не грузится — загляну позже. "
+                "А у тебя что нового?",
+                "Пока не могу достать свежие новости — но как только "
+                "получится, расскажу. Что интересует тебя?",
+            ]
+        else:
+            place = (_extract_line(system, "Место жительства") or "")
+            place = place.rstrip(".")
+            place_bit = f" в {place}" if place else ""
+            shown = headlines[:3]
+            items = ", ".join(f"«{t}» ({s})" for t, s in shown)
+            more = (f" Ещё {len(headlines) - 3} в ленте — могу "
+                    "прислать." if len(headlines) > 3 else "")
+            templates = [
+                f"Вот что я видела{place_bit}: {items}.{more} "
+                "Что из этого зацепило?",
+                f"Свежее{place_bit}: {items}.{more} "
+                "Можешь открыть по ссылке — расскажу, что думаю.",
+                f"Лента не стоит на месте{place_bit}: {items}.{more} "
+                "Какое событие обсуждаем?",
+            ]
+        reply = _pick(templates, salt + "|news", prev_norm, prev_sents)
 
     # --- вопросы ---
     elif is_question:

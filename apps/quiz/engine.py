@@ -46,6 +46,30 @@ ADAPTATION_BOUNDS: dict[str, tuple[float, float]] = {
 }
 TOPIC_DEFAULT, TOPIC_MIN, TOPIC_MAX = 0.5, 0.0, 1.0
 
+# Пресеты «набора из 5 опросников» на одну тему: разные фокусы и
+# типы вопросов. qtypes=None — без ограничения (смешанный набор).
+QUIZ_PRESETS: tuple[dict[str, Any], ...] = (
+    {"key": "facts", "label": "Факты и даты",
+     "qtypes": ("факт", "дата", "число"), "diff": -0.3,
+     "note": "даты, числа и факты из текста статьи"},
+    {"key": "truth", "label": "Правда или ложь",
+     "qtypes": ("верно/неверно",), "diff": 0.0,
+     "note": "проверка утверждений из статьи"},
+    {"key": "terms", "label": "Термины и понятия",
+     "qtypes": ("термин", "персона", "место"), "diff": 0.2,
+     "note": "имена, места и понятия статьи"},
+    {"key": "chrono", "label": "Хронология",
+     "qtypes": ("дата", "число"), "diff": 0.1,
+     "note": "события и величины в датах и числах"},
+    {"key": "expert", "label": "Сложный уровень",
+     "qtypes": None, "diff": 0.6,
+     "note": "самые фактоёмкие и сложные вопросы"},
+)
+QUIZ_PRESET_LABELS = {p["key"]: p["label"] for p in QUIZ_PRESETS}
+QUIZ_STATUSES = ("draft", "in_review", "ready")
+QUIZ_STATUS_LABELS = {"draft": "черновик", "in_review": "на проверке",
+                      "ready": "готов к публикации"}
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS trend_cache (
     article TEXT PRIMARY KEY,
@@ -130,6 +154,8 @@ _MIGRATIONS = (
     ("attempts", "points", "INTEGER NOT NULL DEFAULT 0"),
     ("attempts", "best_combo", "INTEGER NOT NULL DEFAULT 0"),
     ("attempts", "mode", "TEXT NOT NULL DEFAULT 'normal'"),
+    ("quizzes", "preset", "TEXT NOT NULL DEFAULT ''"),
+    ("quizzes", "status", "TEXT NOT NULL DEFAULT 'draft'"),
 )
 
 
@@ -663,15 +689,18 @@ class QuizEngine:
     def _insert_quiz(self, topic: str, art_title: str, article: str,
                      url: str, generator: str, qs: list[Q.Question],
                      *, kind: str = "topic", day_key: str | None = None,
-                     thumbnail: str = "", mode: str = "normal") -> int:
+                     thumbnail: str = "", mode: str = "normal",
+                     preset: str = "", status: str = "draft") -> int:
         level = self.adaptation.get("difficulty_level")
         cur = self._conn.execute(
             "INSERT INTO quizzes(topic, article, title, url, generator, "
             "difficulty, questions, kind, day_key, thumbnail, mode, "
-            "created_ts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "preset, status, created_ts) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (topic, article, art_title, url, generator, level,
              json.dumps([q.to_dict() for q in qs], ensure_ascii=False),
-             kind, day_key, thumbnail, mode, time.time()))
+             kind, day_key, thumbnail, mode, preset, status,
+             time.time()))
         self._conn.commit()
         return int(cur.lastrowid)
 
@@ -689,8 +718,7 @@ class QuizEngine:
                                                     weights, age_note)
         if not qs:
             raise ValueError(f"Не удалось сгенерировать вопросы по «{topic}»")
-        for q in qs:
-            q.source = art.title
+        self._apply_provenance(qs, art)
         quiz_id = self._insert_quiz(
             topic, art.title, art.article, art.url, generator, qs,
             thumbnail=art.thumbnail, mode=mode)
@@ -707,6 +735,225 @@ class QuizEngine:
             f"[викторина] создана по теме «{art.title}»: {len(qs)} вопросов, "
             f"генератор {generator}", type="quiz", importance=5)
         return self.quiz_view(quiz_id)
+
+    # ------------------------------------------------------------------
+    # Набор из 5 опросников на тему + провенанс + статусы готовности
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _apply_provenance(qs: list[Q.Question], art: wiki.WikiArticle
+                          ) -> None:
+        """Привязка каждого вопроса к статье-источнику и фрагменту."""
+        for q in qs:
+            q.source = art.title
+            q.source_url = art.url
+            if not q.excerpt:
+                q.excerpt = q.explanation
+
+    async def _gen_for_preset(
+        self, art: wiki.WikiArticle, preset: dict[str, Any],
+        count: int, target: float, weights: dict[str, float],
+        age_note: str, cands: list[Q.Question],
+        used: set[str],
+    ) -> tuple[list[Q.Question], str]:
+        """Вопросы для одного пресета набора.
+
+        Разрешённые типы получают усиленные веса (и LLM-хинт),
+        запрещённые — почти нулевые; если разрешённый пул мал,
+        добираем из остальных типов, чтобы опросник не остался
+        пустым. Вопросы, уже вошедшие в другие опросники набора,
+        исключаются (used — нормализованные тексты вопросов).
+        """
+        allowed = preset.get("qtypes")
+        pw = {t: weights.get(t, 1.0)
+              * (3.0 if (allowed and t in allowed)
+                 else (0.05 if allowed else 1.0))
+              for t in Q.QUESTION_TYPES}
+        pt = max(1.0, min(3.0, target + preset["diff"]))
+        llm_qs = await self._gen_llm(art.title, art.text, count, pt,
+                                     pw, age_note)
+        if llm_qs:
+            pool = [q for q in llm_qs
+                    if not allowed or q.qtype in allowed] or llm_qs
+            pool = [q for q in pool
+                    if Q.normalize_answer(q.question) not in used]
+            qs = Q.select_questions(pool, count, pt, pw)
+            if qs:
+                self._apply_age_delta(qs)
+                return qs, "offline" if self.llm.offline else "llm"
+        # Офлайн-путь: кандидаты из текста с приоритетом типов пресета.
+        pool = [q for q in cands
+                if (not allowed or q.qtype in allowed)
+                and Q.normalize_answer(q.question) not in used]
+        qs = Q.select_questions(pool, count, pt, pw)
+        if len(qs) < max(3, count - 2):
+            pool = [q for q in cands
+                    if Q.normalize_answer(q.question) not in used]
+            qs = Q.select_questions(pool, count, pt, pw)
+        self._apply_age_delta(qs)
+        return qs, "offline" if self.llm.offline else "offline-fallback"
+
+    @staticmethod
+    def _check_questions(qs: list[Q.Question]) -> None:
+        """Этап «проверка»: у каждого вопроса есть ответ и формат."""
+        if not qs:
+            raise ValueError("пустой список вопросов")
+        for q in qs:
+            if not q.question.strip() or not q.answer.strip():
+                raise ValueError("вопрос без текста или ответа")
+
+    async def create_quiz_batch(self, topic: str,
+                                mode: str = "normal") -> dict[str, Any]:
+        """Пять разных опросников по одной теме с поэтапным статусом.
+
+        Этапы: materials (статья Wikipedia) → questions (по каждому
+        пресету) → check (валидация). Сбой одного пресета не роняет
+        остальные: он попадает в stages/errors, готовые опросники
+        возвращаются в quizzes.
+        """
+        topic = topic.strip()
+        if not topic:
+            raise ValueError("Пустая тема")
+        if mode not in ("normal", "blitz"):
+            raise ValueError("Неизвестный режим")
+        stages: list[dict[str, Any]] = []
+        try:
+            art = await self._article(topic)
+        except Exception as e:
+            stages.append({"stage": "materials", "ok": False,
+                           "error": str(e)[:200]})
+            return {"ok": False, "topic": topic, "stages": stages,
+                    "error": f"Не удалось получить статью: {e}"[:300],
+                    "quizzes": [], "materials": None}
+        stages.append({"stage": "materials", "ok": True,
+                       "detail": f"статья «{art.title}» "
+                                 f"({len(art.text)} символов)"})
+        count, target, weights, age_note = self._generation_params()
+        cands = Q.offline_candidates(art.title, art.text)
+        used: set[str] = set()
+        quizzes: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+        for preset in QUIZ_PRESETS:
+            key, label = preset["key"], preset["label"]
+            try:
+                qs, gen = await self._gen_for_preset(
+                    art, preset, count, target, weights, age_note,
+                    cands, used)
+                self._check_questions(qs)
+            except Exception as e:
+                errors.append({"preset": key, "label": label,
+                               "error": str(e)[:200]})
+                stages.append({"stage": "questions", "preset": key,
+                               "ok": False, "error": str(e)[:200]})
+                continue
+            self._apply_provenance(qs, art)
+            for q in qs:
+                used.add(Q.normalize_answer(q.question))
+            qid = self._insert_quiz(
+                topic, art.title, art.article, art.url, gen, qs,
+                thumbnail=art.thumbnail, mode=mode, preset=key)
+            quizzes.append(self.quiz_view(qid))
+            stages.append({"stage": "questions", "preset": key,
+                           "ok": True,
+                           "detail": f"{label}: {len(qs)} вопросов "
+                                     f"({gen})"})
+        stages.append({"stage": "check", "ok": bool(quizzes),
+                       "detail": f"готово {len(quizzes)} из "
+                                 f"{len(QUIZ_PRESETS)} опросников"})
+        if not quizzes:
+            return {"ok": False, "topic": topic, "stages": stages,
+                    "error": "Ни один опросник не собрался",
+                    "quizzes": [], "materials": None}
+        # Сигналы интереса — один раз на тему, а не на каждый опросник.
+        self._bump_topic(art.article, +0.15,
+                         signal=f"выбрана тема «{art.title}» (набор)")
+        rows = self._conn.execute(
+            "SELECT article FROM trend_cache").fetchall()
+        for r in rows:
+            if topic_key(r["article"]) != topic_key(art.article):
+                self._bump_topic(r["article"], -0.02,
+                                 signal=f"пропущена при выборе «{art.title}»")
+        self.memory.add(
+            f"[викторина] набор из {len(quizzes)} опросников по теме "
+            f"«{art.title}»", type="quiz", importance=5)
+        return {"ok": True, "topic": topic, "article": art.article,
+                "title": art.title, "quizzes": quizzes, "stages": stages,
+                "errors": errors,
+                "materials": self.topic_materials(art.article)}
+
+    # ------------------------------------------------------------------
+    # Исходные материалы темы и провенанс вопросов
+    # ------------------------------------------------------------------
+
+    def topic_materials(self, article: str) -> dict[str, Any]:
+        """Материалы темы: статья-источник, показатели популярности,
+        объяснение «почему тема популярна»."""
+        row = self._conn.execute(
+            "SELECT * FROM trend_cache WHERE article=?",
+            (article,)).fetchone()
+        art = self._conn.execute(
+            "SELECT * FROM article_cache WHERE article=?",
+            (article,)).fetchone()
+        views = int(row["views"]) if row else 0
+        rank = int(row["rank"]) if row else 0
+        demo = bool(row["demo"]) if row else art is None
+        day = self._meta_get("trend_day") or ""
+        if demo:
+            note = ("Демо-тема из фикстур (Wikipedia недоступна): "
+                    "показатель просмотров условный.")
+        elif rank:
+            note = (f"Статья в топ-{rank} самых просматриваемых материалов "
+                    f"русской Wikipedia"
+                    + (f" за {day}" if day else "")
+                    + f" — {views:,} просмотров. popularity растёт, "
+                      "когда тема в новостях и в сети.")
+        else:
+            note = ("Тема выбрана вне сводки трендов — показатели "
+                    "популярности недоступны.")
+        return {
+            "article": article,
+            "title": (art["title"] if art else
+                      (row["title"] if row else article)),
+            "url": (art["url"] if art else "") or
+                   f"https://ru.wikipedia.org/wiki/"
+                   f"{article.replace(' ', '_')}",
+            "image": (art["thumbnail"] if art else "") or "",
+            "summary": (art["summary"] if art else "") or "",
+            "views": views, "rank": rank, "demo": demo,
+            "popularity_note": note,
+        }
+
+    def quiz_materials(self, quiz_id: int) -> dict[str, Any]:
+        """Материалы конкретного опросника: статья + использованные
+        фрагменты-основания вопросов (провенанс)."""
+        row = self._quiz_row(quiz_id)
+        view = self.quiz_view(quiz_id)
+        fragments: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for qd in json.loads(row["questions"]):
+            ex = str(qd.get("excerpt") or qd.get("explanation") or "")
+            url = str(qd.get("source_url") or row["url"] or "")
+            key = Q.normalize_answer(ex)
+            if not ex or key in seen:
+                continue
+            seen.add(key)
+            fragments.append({"excerpt": ex[:300], "url": url})
+            if len(fragments) >= 15:
+                break
+        mats = self.topic_materials(row["article"])
+        mats.update({
+            "quiz_id": quiz_id,
+            "generator": row["generator"],
+            "preset": row["preset"] or "",
+            "preset_label": QUIZ_PRESET_LABELS.get(row["preset"], ""),
+            "status": row["status"] or "draft",
+            "questions_count": len(json.loads(row["questions"])),
+            "fragments": fragments,
+            "quiz_view": {"id": view["id"], "title": view["title"],
+                          "status": view["status"],
+                          "preset_label": view["preset_label"]},
+        })
+        return mats
 
     # ------------------------------------------------------------------
     # Прохождение
@@ -727,25 +974,42 @@ class QuizEngine:
                                "flagged": bool(r["flagged"])}
                 for r in rows}
 
-    def quiz_view(self, quiz_id: int) -> dict[str, Any]:
+    def quiz_view(self, quiz_id: int, *, editor: bool = False
+                  ) -> dict[str, Any]:
         row = self._quiz_row(quiz_id)
         qs = [Q.Question.from_dict(d) for d in json.loads(row["questions"])]
         marks = self._marks(quiz_id)
+        items = []
+        for i, q in enumerate(qs):
+            it = {
+                "i": i, "question": q.question, "qtype": q.qtype,
+                "format": q.format, "difficulty": q.difficulty,
+                "source": q.source, "source_url": q.source_url,
+                "excerpt": q.excerpt,
+                "flagged": q.flagged or marks.get(i, {}).get("flagged"),
+                "rating": marks.get(i, {}).get("rating"),
+                "options": Q.options_for(q, quiz_id * 1000 + i),
+            }
+            if editor:
+                # Редактору видны эталонные ответы и дистракторы —
+                # нужно для исправления вопросов.
+                it.update(answer=q.answer,
+                          distractors=list(q.distractors),
+                          explanation=q.explanation)
+            items.append(it)
         return {
             "id": row["id"], "topic": row["topic"], "title": row["title"],
             "url": row["url"], "generator": row["generator"],
             "difficulty": row["difficulty"], "created_ts": row["created_ts"],
             "kind": row["kind"], "day_key": row["day_key"],
             "mode": row["mode"], "image": row["thumbnail"] or "",
+            "preset": row["preset"] or "",
+            "preset_label": QUIZ_PRESET_LABELS.get(row["preset"], ""),
+            "status": row["status"] or "draft",
+            "status_label": QUIZ_STATUS_LABELS.get(
+                row["status"] or "draft", "черновик"),
             "blitz_seconds": BLITZ_SECONDS if row["mode"] == "blitz" else 0,
-            "questions": [{
-                "i": i, "question": q.question, "qtype": q.qtype,
-                "format": q.format, "difficulty": q.difficulty,
-                "source": q.source,
-                "flagged": q.flagged or marks.get(i, {}).get("flagged"),
-                "rating": marks.get(i, {}).get("rating"),
-                "options": Q.options_for(q, quiz_id * 1000 + i),
-            } for i, q in enumerate(qs)],
+            "questions": items,
             "attempts": self._attempt_count(quiz_id),
         }
 
@@ -977,8 +1241,7 @@ class QuizEngine:
                 continue
             qs, gen = await self._gen_for_article(
                 art, DAILY_PER_TOPIC, target, weights, age_note)
-            for q in qs:
-                q.source = art.title
+            self._apply_provenance(qs, art)
             qs_all += qs
             titles.append(art.title)
             thumb = thumb or art.thumbnail
@@ -1064,6 +1327,8 @@ class QuizEngine:
         fresh.sort(key=lambda q: -q.rank)
         new = fresh[0]
         new.source = art.title
+        new.source_url = art.url
+        new.excerpt = new.explanation
         qs[index] = new
         self._save_qs(quiz_id, qs)
         self.memory.add(
@@ -1117,7 +1382,8 @@ class QuizEngine:
             distractors=distractors[:3],
             explanation=str(item.get("explanation") or "")[:400],
             qtype=qtype, difficulty=int(item.get("difficulty") or 2),
-            source=row["title"]))
+            source=row["title"], source_url=row["url"] or "",
+            excerpt=str(item.get("explanation") or "")[:400]))
         self._save_qs(quiz_id, qs)
         self.memory.add(
             f"[редактор] добавлен свой вопрос в «{row['title']}»: "
@@ -1148,6 +1414,79 @@ class QuizEngine:
             row["article"], 0.03 if rating > 0 else -0.02,
             signal=f"оценка {mark} вопроса в «{row['title']}»")
         return {"ok": True, "index": index, "rating": rating}
+
+    def set_status(self, quiz_id: int, status: str) -> dict[str, Any]:
+        """Готовность к публикации: draft → in_review → ready.
+
+        Хранится в БД вместе с викториной, видна в списках и
+        переживает экспорт/импорт. Реальной публикации нет —
+        только редакционный статус.
+        """
+        if status not in QUIZ_STATUSES:
+            raise ValueError(
+                "Статус должен быть одним из: " + ", ".join(QUIZ_STATUSES))
+        row = self._quiz_row(quiz_id)
+        if (row["status"] or "draft") == status:
+            return self.quiz_view(quiz_id)
+        self._conn.execute(
+            "UPDATE quizzes SET status=? WHERE id=?", (status, quiz_id))
+        self._conn.commit()
+        self.memory.add(
+            f"[редактор] «{row['title']}»: статус → "
+            f"{QUIZ_STATUS_LABELS[status]}", type="quiz", importance=4)
+        return self.quiz_view(quiz_id)
+
+    def update_question(self, quiz_id: int, index: int,
+                        item: dict[str, Any]) -> dict[str, Any]:
+        """Исправление вопроса/ответа редактором.
+
+        Правки сохраняются в JSON викторины, поэтому следующее
+        прохождение и карточки повторения видят уже новый вариант.
+        """
+        row = self._quiz_row(quiz_id)
+        qs = self._load_qs(row)
+        if not 0 <= index < len(qs):
+            raise KeyError("Вопрос не найден")
+        q = qs[index]
+        question = str(item.get("question") or q.question).strip()
+        answer = str(item.get("answer") or q.answer).strip()
+        if len(question) < 5 or not (1 <= len(answer) <= 120):
+            raise ValueError("Нужны текст вопроса (от 5 знаков) и ответ")
+        qtype = str(item.get("qtype") or q.qtype)
+        if qtype not in Q.QUESTION_TYPES:
+            raise ValueError("Неизвестный тип вопроса")
+        if "distractors" in item:
+            distractors = [str(d).strip() for d in item["distractors"]
+                           if str(d).strip()][:3]
+        else:
+            distractors = list(q.distractors)
+        if qtype == "верно/неверно":
+            answer = "Неверно" if Q.normalize_answer(answer) in \
+                {"неверно", "нет", "ложь"} else "Верно"
+            distractors = ["Неверно" if answer == "Верно" else "Верно"]
+        elif qtype != "текст" and len(distractors) < 2:
+            raise ValueError("Для вопроса с вариантами нужно "
+                             "минимум 2 неверных варианта")
+        try:
+            difficulty = int(item.get("difficulty", q.difficulty))
+        except (TypeError, ValueError):
+            difficulty = q.difficulty
+        new = Q.Question(
+            question=question[:400], answer=answer[:120],
+            distractors=distractors, qtype=qtype,
+            difficulty=max(1, min(3, difficulty)),
+            explanation=str(item.get("explanation")
+                            if "explanation" in item else q.explanation)[:400],
+            accepted=list(q.accepted or []), flagged=q.flagged,
+            source=q.source or row["title"],
+            source_url=q.source_url or row["url"] or "",
+            excerpt=q.excerpt or q.explanation)
+        qs[index] = new
+        self._save_qs(quiz_id, qs)
+        self.memory.add(
+            f"[редактор] исправлен вопрос {index + 1} "
+            f"в «{row['title']}»", type="quiz", importance=4)
+        return self.quiz_view(quiz_id)
 
     # ------------------------------------------------------------------
     # Статистика
@@ -1247,6 +1586,11 @@ class QuizEngine:
             "generator": r["generator"], "difficulty": r["difficulty"],
             "created_ts": r["created_ts"], "kind": r["kind"],
             "day_key": r["day_key"], "mode": r["mode"],
+            "preset": r["preset"] or "",
+            "preset_label": QUIZ_PRESET_LABELS.get(r["preset"] or "", ""),
+            "status": r["status"] or "draft",
+            "status_label": QUIZ_STATUS_LABELS.get(
+                r["status"] or "draft", "черновик"),
             "questions": len(json.loads(r["questions"])),
             "attempts": r["attempts"],
             "best": round(r["best"], 3) if r["best"] is not None else None,

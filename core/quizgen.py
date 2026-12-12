@@ -46,6 +46,8 @@ class Question:
     accepted: list[str] | None = None   # альтернативные формы ответа (текст)
     flagged: bool = False              # помечен «плохим» в редакторе
     source: str = ""                   # статья-источник (для смешанных викторин)
+    source_url: str = ""               # ссылка на статью-источник (провенанс)
+    excerpt: str = ""                  # фрагмент-основание из статьи
     span_key: str = ""           # служебный: предложение-источник (для дедупликации)
     rank: float = 0.0            # информативность источника (для отбора)
 
@@ -75,7 +77,9 @@ class Question:
             difficulty=int(d.get("difficulty", 2)),
             accepted=[str(x) for x in d.get("accepted", [])],
             flagged=bool(d.get("flagged", False)),
-            source=str(d.get("source", "")))
+            source=str(d.get("source", "")),
+            source_url=str(d.get("source_url", "")),
+            excerpt=str(d.get("excerpt", "")))
 
 
 # ======================================================================

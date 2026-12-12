@@ -26,6 +26,10 @@ const fmtInterval = (days) =>
   days < 30 ? `${Math.round(days)} дн.` : `${(days / 30).toFixed(1)} мес.`;
 const GEN_LABEL = { llm: "LLM", offline: "офлайн", "offline-fallback": "офлайн*" };
 const FMT_LABEL = { choice: "выбор", bool: "верно/неверно", text: "свободный ответ" };
+const STAGE_LABEL = { materials: "материалы", questions: "вопросы",
+                      check: "проверка" };
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g,
+  (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const LETTERS = ["А", "Б", "В", "Г", "Д", "Е"];
 
 /* ---------- tabs & theme ---------- */
@@ -205,9 +209,12 @@ async function loadForYou() {
       <div class="topic-meta">
         <span class="interest-note">по интересу «${t.matched.join("», «")}»</span>
       </div>
-      <button class="btn small">Составить викторину</button>`;
+      <button class="btn small">Составить викторину</button>
+      <button class="btn small" data-batch>Набор ×5</button>`;
     card.querySelector("button").addEventListener("click", (e) =>
       startQuiz(t.article, e.target));
+    card.querySelector("[data-batch]").addEventListener("click", (e) =>
+      startBatch(t.article, e.target));
     grid.appendChild(card);
   }
 }
@@ -236,9 +243,12 @@ async function loadTopics() {
       <div class="topic-meta">
         <span class="interest-note">интерес читателя: ${Math.round(t.interest * 100)}%</span>
       </div>
-      <button class="btn small">Составить викторину</button>`;
+      <button class="btn small">Составить викторину</button>
+      <button class="btn small" data-batch>Набор ×5</button>`;
     card.querySelector("button").addEventListener("click", (e) =>
       startQuiz(t.article, e.target));
+    card.querySelector("[data-batch]").addEventListener("click", (e) =>
+      startBatch(t.article, e.target));
     grid.appendChild(card);
   }
   list.innerHTML = "";
@@ -281,6 +291,10 @@ $("#custom-create").addEventListener("click", (e) => {
   const topic = $("#custom-topic").value.trim();
   if (topic) startQuiz(topic, e.target);
 });
+$("#custom-batch").addEventListener("click", (e) => {
+  const topic = $("#custom-topic").value.trim();
+  if (topic) startBatch(topic, e.target);
+});
 $("#custom-topic").addEventListener("keydown", (e) => {
   if (e.key === "Enter") $("#custom-create").click();
 });
@@ -307,8 +321,108 @@ async function startQuiz(topic, btn) {
   beginQuiz(quiz);
 }
 
+/* ---------- набор из 5 опросников ---------- */
+let batchTopic = "";
+
+async function startBatch(topic, btn) {
+  batchTopic = topic;
+  btn.disabled = true;
+  btn.textContent = "Верстаем…";
+  const panel = $("#batch-panel");
+  panel.classList.remove("hidden");
+  panel.innerHTML = `<div class="batch-progress">
+    Свёрстываем набор из 5 опросников по теме «${esc(topic)}»:
+    материалы → вопросы → проверка…</div>`;
+  showTab("quiz");
+  try {
+    const res = await post("api/quizzes/batch",
+      { topic, mode: blitzMode() ? "blitz" : "normal" });
+    renderBatch(res);
+  } catch (e) {
+    panel.innerHTML = `<div class="notice">Не удалось собрать набор: ${esc(e.message)}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Набор ×5";
+  }
+}
+
+function renderBatch(res) {
+  const panel = $("#batch-panel");
+  if (!res.ok) {
+    const stages = (res.stages || []).map((s) => `
+      <div class="stage-row ${s.ok ? "ok" : "no"}">
+        <span class="stage-mark">${s.ok ? "✓" : "✗"}</span>
+        <span class="stage-name">${STAGE_LABEL[s.stage] || s.stage}</span>
+        <span class="stage-detail">${esc(s.detail || s.error || "")}</span>
+      </div>`).join("");
+    panel.innerHTML = `<div class="batch-box">
+      <div class="kicker">набор опросников</div>
+      <div class="headline" style="font-size:20px">Сборка остановлена</div>
+      <p class="hint">${esc(res.error || "Неизвестная ошибка")}</p>
+      <div class="stages">${stages}</div>
+      <button class="btn" id="batch-retry">Повторить</button>
+    </div>`;
+    panel.querySelector("#batch-retry").addEventListener("click", () =>
+      startBatch(batchTopic, document.createElement("button")));
+    return;
+  }
+  const m = res.materials || {};
+  const stages = (res.stages || []).map((s) => `
+    <div class="stage-row ${s.ok ? "ok" : "no"}">
+      <span class="stage-mark">${s.ok ? "✓" : "✗"}</span>
+      <span class="stage-name">${STAGE_LABEL[s.stage] || s.stage}${s.preset ? " · " + esc(s.preset) : ""}</span>
+      <span class="stage-detail">${esc(s.detail || s.error || "")}</span>
+    </div>`).join("");
+  const cards = res.quizzes.map((q) => `
+    <div class="batch-quiz">
+      <div class="bq-head">
+        <span class="bq-preset">${esc(q.preset_label || "Опросник")}</span>
+        <span class="status-badge st-${esc(q.status)}">${esc(q.status_label || q.status)}</span>
+      </div>
+      <div class="bq-meta">${q.questions.length} вопр. · ${GEN_LABEL[q.generator] || q.generator}</div>
+      <div class="bq-actions">
+        <button class="btn small primary" data-play="${q.id}">Играть</button>
+        <button class="btn small" data-edit="${q.id}">Править</button>
+      </div>
+    </div>`).join("");
+  const errs = (res.errors || []).map((e) =>
+    `<div class="stage-row no"><span class="stage-mark">✗</span>
+     <span class="stage-name">${esc(e.label)}</span>
+     <span class="stage-detail">${esc(e.error)}</span></div>`).join("");
+  panel.innerHTML = `<div class="batch-box">
+    <div class="kicker">набор опросников · ${esc(res.title || res.topic)}</div>
+    <div class="headline" style="font-size:20px">${res.quizzes.length} выпусков сверстано</div>
+    ${m.popularity_note ? `<p class="hint">${esc(m.popularity_note)}</p>` : ""}
+    ${m.url ? `<p class="hint">Материалы: <a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.title || m.article)} — Wikipedia</a></p>` : ""}
+    <div class="stages">${stages}${errs}</div>
+    <div class="batch-grid">${cards}</div>
+    <button class="btn" id="batch-retry">Переверстать набор</button>
+  </div>`;
+  panel.querySelectorAll("[data-play]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const q = await api(`api/quizzes/${b.dataset.play}`);
+      $("#batch-panel").classList.add("hidden");
+      beginQuiz(q);
+    }));
+  panel.querySelectorAll("[data-edit]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const q = await api(`api/quizzes/${b.dataset.edit}?editor=1`);
+      $("#batch-panel").classList.add("hidden");
+      beginQuiz(q);
+      editing = true;
+      $("#quiz-edit").classList.remove("hidden");
+      $("#quiz-play").classList.add("hidden");
+      $("#quiz-edit-toggle").textContent = "К вопросам";
+      renderEditor();
+    }));
+  panel.querySelector("#batch-retry").addEventListener("click", () =>
+    startBatch(batchTopic, document.createElement("button")));
+}
+
 function beginQuiz(q) {
   quiz = q;
+  $("#batch-panel").classList.add("hidden");
+  $("#quiz-materials").classList.add("hidden");
   qIndex = 0;
   answers = new Array(q.questions.length).fill(null);
   times = new Array(q.questions.length).fill(null);
@@ -322,8 +436,12 @@ function beginQuiz(q) {
   $("#quiz-title").textContent = "«" + quiz.title + "»";
   $("#quiz-kicker").textContent =
     (quiz.kind === "daily" ? "викторина дня" : "викторина") +
+    (quiz.preset_label ? " · " + quiz.preset_label : "") +
     (quiz.mode === "blitz" ? " · блиц" : "");
   $("#quiz-gen").textContent = GEN_LABEL[quiz.generator] || quiz.generator;
+  const st = $("#quiz-status");
+  st.textContent = quiz.status_label || quiz.status || "черновик";
+  st.className = "badge status-badge st-" + (quiz.status || "draft");
   $("#life-fifty").textContent = "50/50";
   $("#life-fifty").disabled = false;
   $("#life-skip").textContent = "Пропуск ×2";
@@ -338,6 +456,62 @@ function updateHud() {
   $("#hud-points").textContent = points;
   $("#hud-combo").textContent = "×" + streak;
 }
+
+/* ---------- исходные материалы и провенанс ---------- */
+function imgWithRetry(src, alt) {
+  const img = document.createElement("img");
+  img.src = src; img.alt = alt || "иллюстрация к статье";
+  img.addEventListener("error", () => {
+    img.replaceWith(Object.assign(document.createElement("span"), {
+      className: "img-retry",
+      textContent: "иллюстрация не загрузилась ",
+    }));
+    const wrap = img.parentElement;
+    if (!wrap) return;
+    const btn = document.createElement("button");
+    btn.className = "btn small"; btn.textContent = "повторить";
+    btn.addEventListener("click", () => {
+      btn.remove();
+      wrap.appendChild(imgWithRetry(src + (src.includes("?") ? "&" : "?") + "r=" + Date.now(), alt));
+    });
+    wrap.querySelector(".img-retry")?.after(btn);
+  }, { once: true });
+  return img;
+}
+
+async function toggleMaterials() {
+  const box = $("#quiz-materials");
+  if (!box.classList.contains("hidden")) {
+    box.classList.add("hidden");
+    return;
+  }
+  box.classList.remove("hidden");
+  box.innerHTML = "<p class='hint'>Собираем материалы…</p>";
+  try {
+    const m = await api(`api/quizzes/${quiz.id}/materials`);
+    const frags = (m.fragments || []).map((f) => `
+      <li>${esc(f.excerpt)}${f.url
+        ? ` <a href="${esc(f.url)}" target="_blank" rel="noopener">источник</a>` : ""}</li>`).join("");
+    box.innerHTML = `<div class="materials">
+      <div class="kicker">исходные материалы выпуска</div>
+      <div class="mat-row">
+        ${m.image ? `<div class="mat-img">${imgWithRetry(m.image, m.title)}</div>` : ""}
+        <div>
+          <div class="mat-title">${m.url
+            ? `<a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.title)}</a>`
+            : esc(m.title)}</div>
+          <div class="mat-meta">${m.preset_label ? esc(m.preset_label) + " · " : ""}${GEN_LABEL[m.generator] || m.generator || ""} · ${m.questions_count || 0} вопросов</div>
+          <p class="hint">${esc(m.popularity_note || "")}</p>
+          ${m.summary ? `<p class="hint mat-summary">${esc(m.summary)}</p>` : ""}
+        </div>
+      </div>
+      ${frags ? `<div class="mat-frags"><b>Фрагменты-основания вопросов:</b><ul>${frags}</ul></div>` : ""}
+    </div>`;
+  } catch (e) {
+    box.innerHTML = `<p class="hint">Материалы недоступны: ${esc(e.message)}</p>`;
+  }
+}
+$("#quiz-materials-btn").addEventListener("click", toggleMaterials);
 
 function renderToc() {
   $("#toc-progress").innerHTML = quiz.questions.map((q, i) => {
@@ -440,13 +614,15 @@ function renderQuestion() {
       <span class="q-tag format">${FMT_LABEL[q.format] || q.qtype}</span>
       <span class="q-tag">факт: ${q.qtype}</span>
       <span class="q-tag">сложность ${"★".repeat(q.difficulty)}</span>
-      ${q.source ? `<span class="q-tag">${q.source}</span>` : ""}
+      ${q.source ? (q.source_url
+        ? `<a class="q-tag src-link" href="${esc(q.source_url)}" target="_blank" rel="noopener" title="${esc(q.excerpt || q.source)}">источник: ${esc(q.source)}</a>`
+        : `<span class="q-tag">${esc(q.source)}</span>`) : ""}
       ${flagged}
     </div>
     <div class="q-text">${q.question}</div>
     ${quiz.image ? `<div class="q-image">
       <button class="btn small q-image-btn">Показать иллюстрацию</button>
-      <div class="q-image-box hidden"><img src="${quiz.image}" alt="иллюстрация к статье"></div>
+      <div class="q-image-box hidden"></div>
     </div>` : ""}
     <div class="opts"></div>
     <div class="text-answer hidden">
@@ -459,7 +635,9 @@ function renderQuestion() {
 
   const imgBtn = card.querySelector(".q-image-btn");
   if (imgBtn) imgBtn.addEventListener("click", () => {
-    card.querySelector(".q-image-box").classList.remove("hidden");
+    const box = card.querySelector(".q-image-box");
+    box.classList.remove("hidden");
+    box.appendChild(imgWithRetry(quiz.image, quiz.title));
     imgBtn.classList.add("hidden");
   });
 
@@ -593,27 +771,63 @@ async function finishQuiz() {
 }
 
 /* ---------- редактор ---------- */
-$("#quiz-edit-toggle").addEventListener("click", () => {
+async function refreshEditor() {
+  quiz = await api(`api/quizzes/${quiz.id}?editor=1`);
+  renderEditor();
+}
+
+$("#quiz-edit-toggle").addEventListener("click", async () => {
   if (!quiz) return;
   editing = !editing;
   $("#quiz-edit").classList.toggle("hidden", !editing);
   $("#quiz-play").classList.toggle("hidden", editing);
   $("#quiz-edit-toggle").textContent = editing ? "К вопросам" : "Править выпуск";
-  if (editing) { stopTimer(); renderEditor(); }
+  if (editing) {
+    stopTimer();
+    await refreshEditor();
+  }
   else { qIndex = Math.min(qIndex, quiz.questions.length - 1); renderQuestion(); }
 });
+
+let editIdx = -1;
+const STATUS_ORDER = ["draft", "in_review", "ready"];
+const STATUS_TXT = { draft: "черновик", in_review: "на проверке",
+                     ready: "готов к публикации" };
+
+async function setQuizStatus(st) {
+  try {
+    quiz = await post(`api/quizzes/${quiz.id}/status`, { status: st });
+    const badge = $("#quiz-status");
+    badge.textContent = quiz.status_label || STATUS_TXT[st];
+    badge.className = "badge status-badge st-" + st;
+    await refreshEditor();
+  } catch (e) { alert(e.message); }
+}
+
+function statusBar() {
+  return `<div class="edit-status">
+    <span class="edit-status-label">Готовность к публикации:</span>
+    ${STATUS_ORDER.map((s) =>
+      `<button class="chip ${quiz.status === s ? "on" : ""}" data-st="${s}">${STATUS_TXT[s]}</button>`).join("")}
+  </div>`;
+}
 
 function renderEditor() {
   const box = $("#quiz-edit");
   box.innerHTML = `<div class="edit-list">
-    <h3 class="headline" style="font-size:18px">Правка выпуска «${quiz.title}»</h3>
-    ${quiz.questions.map((q) => `
+    <h3 class="headline" style="font-size:18px">Правка выпуска «${esc(quiz.title)}»</h3>
+    ${statusBar()}
+    ${quiz.questions.map((q) => editIdx === q.i ? editForm(q) : `
       <div class="edit-item" data-i="${q.i}">
         <div class="eq">
-          ${q.i + 1}. ${q.question}
-          <div class="eq-type">${FMT_LABEL[q.format] || q.qtype} · ${q.qtype}${q.flagged ? " · ⚑ плохой" : ""}</div>
+          ${q.i + 1}. ${esc(q.question)}
+          <div class="eq-type">${FMT_LABEL[q.format] || q.qtype} · ${esc(q.qtype)}${q.flagged ? " · ⚑ плохой" : ""}</div>
+          ${q.source ? `<div class="eq-src">${q.source_url
+            ? `<a href="${esc(q.source_url)}" target="_blank" rel="noopener">${esc(q.source)}</a>`
+            : esc(q.source)}${q.excerpt ? ` — <span title="${esc(q.excerpt)}">фрагмент-основание</span>` : ""}</div>` : ""}
         </div>
         <div class="edit-actions">
+          <button class="btn small" data-act="edit">править</button>
           <button class="btn small" data-act="regen">перегенерировать</button>
           <button class="btn small" data-act="flag">плохой</button>
           <button class="btn small danger" data-act="del">убрать</button>
@@ -634,23 +848,49 @@ function renderEditor() {
       <button class="btn" id="add-btn">Добавить в выпуск</button>
     </div>
   </div>`;
+  box.querySelectorAll("[data-st]").forEach((b) =>
+    b.addEventListener("click", () => setQuizStatus(b.dataset.st)));
   box.querySelectorAll(".edit-item").forEach((row) => {
     const i = +row.dataset.i;
     row.querySelector('[data-act="del"]').addEventListener("click", async () => {
-      try { quiz = await del(`api/quizzes/${quiz.id}/questions/${i}`);
+      try { await del(`api/quizzes/${quiz.id}/questions/${i}`);
             answers = new Array(quiz.questions.length).fill(null);
-            renderEditor(); } catch (e) { alert(e.message); }
+            await refreshEditor(); } catch (e) { alert(e.message); }
     });
     row.querySelector('[data-act="flag"]').addEventListener("click", async () => {
-      try { quiz = await post(`api/quizzes/${quiz.id}/questions/${i}/flag`);
-            renderEditor(); } catch (e) { alert(e.message); }
+      try { await post(`api/quizzes/${quiz.id}/questions/${i}/flag`);
+            await refreshEditor(); } catch (e) { alert(e.message); }
+    });
+    row.querySelector('[data-act="edit"]').addEventListener("click", () => {
+      editIdx = i; renderEditor();
     });
     row.querySelector('[data-act="regen"]').addEventListener("click", async (e) => {
       e.target.disabled = true; e.target.textContent = "верстаем…";
-      try { quiz = await post(`api/quizzes/${quiz.id}/questions/${i}/regenerate`);
-            renderEditor(); } catch (e2) { alert(e2.message); renderEditor(); }
+      try { await post(`api/quizzes/${quiz.id}/questions/${i}/regenerate`);
+            await refreshEditor(); } catch (e2) { alert(e2.message); renderEditor(); }
     });
   });
+  const ef = box.querySelector("#edit-form");
+  if (ef) {
+    ef.querySelector('[data-act="cancel"]').addEventListener("click", () => {
+      editIdx = -1; renderEditor();
+    });
+    ef.querySelector('[data-act="save"]').addEventListener("click", async () => {
+      const body = {
+        question: ef.querySelector("#ef-q").value.trim(),
+        answer: ef.querySelector("#ef-a").value.trim(),
+        explanation: ef.querySelector("#ef-ex").value.trim(),
+        distractors: ef.querySelector("#ef-d").value.split(",")
+          .map((s) => s.trim()).filter(Boolean),
+      };
+      try {
+        await post(`api/quizzes/${quiz.id}/questions/${editIdx}`, body);
+        editIdx = -1;
+        answers = new Array(quiz.questions.length).fill(null);
+        await refreshEditor();
+      } catch (e) { alert(e.message); }
+    });
+  }
   $("#add-btn").addEventListener("click", async () => {
     const body = {
       question: $("#add-q").value.trim(), answer: $("#add-a").value.trim(),
@@ -658,11 +898,27 @@ function renderEditor() {
       distractors: $("#add-d").value.split(",").map((s) => s.trim()).filter(Boolean),
     };
     try {
-      quiz = await post(`api/quizzes/${quiz.id}/questions`, body);
+      await post(`api/quizzes/${quiz.id}/questions`, body);
       answers.push(null); times.push(null);
-      renderEditor();
+      await refreshEditor();
     } catch (e) { alert(e.message); }
   });
+}
+
+function editForm(q) {
+  return `<div class="edit-item edit-form" id="edit-form" data-i="${q.i}">
+    <div class="eq">Правка вопроса ${q.i + 1}</div>
+    <input type="text" id="ef-q" value="${esc(q.question)}">
+    <div class="cols">
+      <input type="text" id="ef-a" value="${esc(q.answer || "")}" placeholder="Верный ответ">
+      <input type="text" id="ef-d" value="${esc((q.distractors || []).join(", "))}" placeholder="Неверные варианты через запятую">
+    </div>
+    <input type="text" id="ef-ex" value="${esc(q.explanation || "")}" placeholder="Пояснение / фрагмент-основание">
+    <div class="edit-actions">
+      <button class="btn small primary" data-act="save">сохранить</button>
+      <button class="btn small" data-act="cancel">отмена</button>
+    </div>
+  </div>`;
 }
 
 /* ---------- повторение ошибок ---------- */
@@ -785,8 +1041,10 @@ async function loadHistory() {
     const cls = q.last === null ? "" : q.last >= 0.6 ? "good" : "bad";
     const tags = [
       `<span class="gen-tag">${GEN_LABEL[q.generator] || q.generator}</span>`,
+      q.preset_label ? `<span class="gen-tag preset">${q.preset_label}</span>` : "",
       q.kind === "daily" ? `<span class="gen-tag daily">выпуск дня</span>` : "",
       q.mode === "blitz" ? `<span class="gen-tag blitz">блиц</span>` : "",
+      `<span class="gen-tag st-${q.status || "draft"}">${q.status_label || "черновик"}</span>`,
     ].join("");
     row.innerHTML = `
       <div class="hist-title">${q.title}</div>

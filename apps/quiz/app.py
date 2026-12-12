@@ -22,6 +22,19 @@ class QuizIn(BaseModel):
     mode: str = "normal"
 
 
+class QuizStatusIn(BaseModel):
+    status: str = Field(min_length=1, max_length=20)
+
+
+class UpdateQuestionIn(BaseModel):
+    question: str | None = Field(default=None, max_length=400)
+    answer: str | None = Field(default=None, max_length=120)
+    distractors: list[str] | None = Field(default=None, max_length=5)
+    qtype: str | None = None
+    explanation: str | None = Field(default=None, max_length=400)
+    difficulty: int | None = Field(default=None, ge=1, le=3)
+
+
 class SubmitIn(BaseModel):
     answers: list[str | None] = Field(max_length=30)
     times: list[float | None] | None = Field(default=None, max_length=30)
@@ -132,10 +145,18 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             raise HTTPException(
                 503, f"Не удалось получить статью: {str(e)[:200]}")
 
-    @app.get("/api/quizzes/{quiz_id}")
-    def quiz_get(quiz_id: int) -> dict:
+    @app.post("/api/quizzes/batch")
+    async def quiz_batch(req: QuizIn) -> dict:
+        """Набор из 5 опросников на тему: поэтапный статус каждого."""
         try:
-            return engine.quiz_view(quiz_id)
+            return await engine.create_quiz_batch(req.topic, req.mode)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+
+    @app.get("/api/quizzes/{quiz_id}")
+    def quiz_get(quiz_id: int, editor: bool = False) -> dict:
+        try:
+            return engine.quiz_view(quiz_id, editor=editor)
         except KeyError:
             raise HTTPException(404, "Викторина не найдена")
 
@@ -212,6 +233,36 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             raise HTTPException(404, str(e))
         except ValueError as e:
             raise HTTPException(422, str(e))
+
+    @app.post("/api/quizzes/{quiz_id}/questions/{index}")
+    def question_update(quiz_id: int, index: int,
+                        req: UpdateQuestionIn) -> dict:
+        """Исправление текста/ответа вопроса редактором."""
+        try:
+            return engine.update_question(
+                quiz_id, index, req.model_dump(exclude_unset=True))
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+
+    @app.post("/api/quizzes/{quiz_id}/status")
+    def quiz_status(quiz_id: int, req: QuizStatusIn) -> dict:
+        """Готовность к публикации: draft → in_review → ready."""
+        try:
+            return engine.set_status(quiz_id, req.status)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+
+    @app.get("/api/quizzes/{quiz_id}/materials")
+    def quiz_materials(quiz_id: int) -> dict:
+        """Исходные материалы: статья, фрагменты-основания, провенанс."""
+        try:
+            return engine.quiz_materials(quiz_id)
+        except KeyError:
+            raise HTTPException(404, "Викторина не найдена")
 
     @app.post("/api/quizzes/{quiz_id}/questions")
     def question_add(quiz_id: int, req: AddQuestionIn) -> dict:
